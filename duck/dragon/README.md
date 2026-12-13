@@ -1,8 +1,10 @@
-# epita_acu_duck
+# The Quacken
 
 ## Description
 
-TODO
+A hybrid of a rubber duck and a gothic dragon, designed for easy FDM 3D printing — spooky, chunky, and hilarious.  
+This hellish duck features cracked scales, horns, spikes, bat wings, and a curled tail, all seamlessly integrated into the classic rubber duck body.  
+Perfect for gothic collectors, Halloween decorations, or as a fun conversation starter.
 
 ## Where is the model from
 

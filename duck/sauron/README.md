@@ -1,8 +1,11 @@
-# epita_acu_duck
+# The Duck King of the Quackmar
+
+*One Duck to Rule Them All*
 
 ## Description
 
-TODO
+Lord of the Nine, terror of Middle-earth and undisputed ruler of the dashboard. No man can kill him, but a Jeep owner can certainly adopt him.
+Unofficial fan art for personal use only. 
 
 ## Where is the model from
 

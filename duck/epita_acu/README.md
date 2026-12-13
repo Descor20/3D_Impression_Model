@@ -1,4 +1,4 @@
-# epita_acu_duck
+# The Epita ACU Duck
 
 ## Description
 
