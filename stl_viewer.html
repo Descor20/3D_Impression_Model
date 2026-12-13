@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Visionneur STL / 3MF</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#1b1e24;color:#e6e8ec;font:14px system-ui,sans-serif}
+canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#barre{position:fixed;top:12px;left:12px;right:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,label.b{background:#2c313a;color:inherit;border:1px solid #454b57;border-radius:6px;padding:7px 12px;cursor:pointer;font:inherit}
+button[aria-pressed=true]{background:#2f6fed;border-color:#2f6fed}
+input[type=color]{width:38px;height:34px;border:0;background:none;padding:0;cursor:pointer}
+#fichier{position:absolute;opacity:0;width:1px;height:1px}
+#infos{position:fixed;left:12px;bottom:12px;background:#000a;padding:10px 12px;border-radius:8px;line-height:1.6;white-space:pre-line}
+#vide{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;pointer-events:none;color:#9aa1ad;font-size:18px}
+body.survol{outline:3px dashed #2f6fed;outline-offset:-8px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="barre">
+  <label class="b">Ouvrir un fichier<input type="file" id="fichier" accept=".stl,.3mf"></label>
+  <button id="recentrer">Recentrer</button>
+  <button data-vue="face">Face</button>
+  <button data-vue="droite">Droite</button>
+  <button data-vue="dessus">Dessus</button>
+  <button id="aretes" aria-pressed="false">Arêtes</button>
+  <input type="color" id="couleur" value="#f28c28" title="Couleur du modèle" aria-label="Couleur du modèle">
+</div>
+<div id="vide">Glissez un fichier .stl ou .3mf ici<br>ou utilisez « Ouvrir un fichier »</div>
+<div id="infos" hidden></div>
+<script>
+const $ = s => document.querySelector(s);
+const canvas = $('#c');
+const gl = canvas.getContext('webgl2', {antialias:true});
+if (!gl) { $('#vide').textContent = "Votre navigateur ne prend pas en charge WebGL 2."; throw new Error('WebGL2'); }
+
+function shader(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, `#version 300 es
+layout(location=0) in vec3 p;
+uniform mat4 proj, vue;
+out vec3 pos; out vec3 bary;
+void main(){
+  vec4 v = vue * vec4(p,1);
+  pos = v.xyz;
+  int k = gl_VertexID % 3;
+  bary = vec3(k==0, k==1, k==2);
+  gl_Position = proj * v;
+}`));
+gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float;
+in vec3 pos; in vec3 bary;
+uniform vec3 couleur; uniform bool aretes;
+out vec4 o;
+void main(){
+  vec3 n = normalize(cross(dFdx(pos), dFdy(pos)));
+  float d = max(dot(n, normalize(vec3(.35,.5,.8))), 0.);
+  float s = pow(max(dot(n, normalize(normalize(vec3(.35,.5,.8)) - normalize(pos))), 0.), 40.);
+  vec3 c = couleur * (.3 + .7*d) + .15*s;
+  if (aretes) {
+    vec3 a = smoothstep(vec3(0), fwidth(bary), bary);
+    c = mix(vec3(.05), c, min(min(a.x,a.y),a.z));
+  }
+  o = vec4(c,1);
+}`));
+gl.linkProgram(prog); gl.useProgram(prog);
+const u = n => gl.getUniformLocation(prog, n);
+const uProj = u('proj'), uVue = u('vue'), uCoul = u('couleur'), uAretes = u('aretes');
+const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+gl.enable(gl.DEPTH_TEST);
+
+const FOV = 40 * Math.PI / 180;
+let n = 0, rayon = 1, cible = [0,0,0], dist = 3, lacet = -.7, tangage = .45, aretes = false, demande = false;
+
+const dessiner = () => { if (!demande) { demande = true; requestAnimationFrame(rendu); } };
+
+function base() {
+  const cy = Math.cos(lacet), sy = Math.sin(lacet), cp = Math.cos(tangage), sp = Math.sin(tangage);
+  return {
+    x: [cy, -sy, 0],                 // droite
+    y: [sy*sp, cy*sp, cp],           // haut
+    z: [sy*cp, cy*cp, -sp].map(v => -v) // vers la caméra
+  };
+}
+
+function rendu() {
+  demande = false;
+  const r = devicePixelRatio || 1, w = Math.round(canvas.clientWidth*r), h = Math.round(canvas.clientHeight*r);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0,0,w,h);
+  gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (!n) return;
+  const {x,y,z} = base();
+  const oeil = cible.map((c,i) => c + z[i]*dist);
+  const pt = a => -(a[0]*oeil[0] + a[1]*oeil[1] + a[2]*oeil[2]);
+  const vue = [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, pt(x),pt(y),pt(z),1];
+  const f = 1/Math.tan(FOV/2), pres = Math.max(dist - rayon*3, dist/100), loin = dist + rayon*10;
+  gl.uniformMatrix4fv(uProj, false, [f*h/w,0,0,0, 0,f,0,0, 0,0,(loin+pres)/(pres-loin),-1, 0,0,2*loin*pres/(pres-loin),0]);
+  gl.uniformMatrix4fv(uVue, false, vue);
+  const c = parseInt($('#couleur').value.slice(1), 16);
+  gl.uniform3f(uCoul, (c>>16)/255, (c>>8&255)/255, (c&255)/255);
+  gl.uniform1i(uAretes, aretes);
+  gl.drawArrays(gl.TRIANGLES, 0, n);
+}
+
+function lireSTL(buf) {
+  const dv = new DataView(buf);
+  const nb = buf.byteLength >= 84 ? dv.getUint32(80, true) : 0;
+  const binaire = () => {
+    const s = new Float32Array(nb*9);
+    for (let t = 0, o = 96, i = 0; t < nb; t++, o += 50)
+      for (let k = 0; k < 9; k++) s[i++] = dv.getFloat32(o + k*4, true);
+    return s;
+  };
+  if (nb && buf.byteLength === 84 + nb*50) return binaire();
+  const txt = new TextDecoder().decode(buf);
+  if (/^\s*solid/.test(txt)) {
+    const s = [], re = /vertex\s+(\S+)\s+(\S+)\s+(\S+)/g;
+    let m;
+    while ((m = re.exec(txt))) s.push(+m[1], +m[2], +m[3]);
+    if (s.length && s.length % 9 === 0) return new Float32Array(s);
+  }
+  if (nb && buf.byteLength > 84 + nb*50) return binaire();
+  throw new Error("fichier STL invalide ou tronqué");
+}
+
+// 3MF : archive ZIP contenant un modèle XML (3D/3dmodel.model)
+const unites = {micron:.001, millimeter:1, centimeter:10, inch:25.4, foot:304.8, meter:1000};
+
+function matrice(t) {
+  const m = t ? t.trim().split(/\s+/).map(Number) : [1,0,0,0, 0,1,0,0, 0,0,1,0];
+  return [[m[0],m[1],m[2],0], [m[3],m[4],m[5],0], [m[6],m[7],m[8],0], [m[9],m[10],m[11],1]];
+}
+function mul(a, b) { // applique a, puis b (convention 3MF : vecteur ligne)
+  return a.map(l => [0,1,2,3].map(j => l[0]*b[0][j] + l[1]*b[1][j] + l[2]*b[2][j] + l[3]*b[3][j]));
+}
+
+async function decompresser(e) {
+  if (e.methode === 0) return e.donnees;
+  if (e.methode !== 8) throw new Error("compression ZIP non prise en charge");
+  const flux = new Blob([e.donnees]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(flux).arrayBuffer());
+}
+
+async function lire3MF(buf) {
+  const octets = new Uint8Array(buf), dv = new DataView(buf);
+
+  // Répertoire central ZIP
+  let fin = octets.length - 22;
+  while (fin >= 0 && dv.getUint32(fin, true) !== 0x06054b50) fin--;
+  if (fin < 0) throw new Error("archive 3MF invalide");
+  const fichiers = {};
+  let p = dv.getUint32(fin + 16, true);
+  for (let i = dv.getUint16(fin + 10, true); i > 0; i--) {
+    const lnom = dv.getUint16(p + 28, true), lext = dv.getUint16(p + 30, true), lcom = dv.getUint16(p + 32, true);
+    const decal = dv.getUint32(p + 42, true);
+    const nom = new TextDecoder().decode(octets.subarray(p + 46, p + 46 + lnom));
+    const debut = decal + 30 + dv.getUint16(decal + 26, true) + dv.getUint16(decal + 28, true);
+    fichiers[nom] = {
+      methode: dv.getUint16(p + 10, true),
+      donnees: octets.subarray(debut, debut + dv.getUint32(p + 20, true))
+    };
+    p += 46 + lnom + lext + lcom;
+  }
+
+  const cle = Object.keys(fichiers);
+  const entree = cle.find(k => k.toLowerCase() === '3d/3dmodel.model') ?? cle.find(k => /\.model$/i.test(k));
+  if (!entree) throw new Error("modèle introuvable dans le 3MF");
+
+  const xml = new DOMParser().parseFromString(new TextDecoder().decode(await decompresser(fichiers[entree])), 'application/xml');
+  if (xml.getElementsByTagName('parsererror').length) throw new Error("XML du 3MF invalide");
+  const echelle = unites[xml.documentElement.getAttribute('unit') || 'millimeter'] || 1;
+
+  const objets = {};
+  for (const o of xml.getElementsByTagNameNS('*', 'object')) objets[o.getAttribute('id')] = o;
+
+  const sortie = [];
+  function assembler(id, M, prof) {
+    const o = objets[id];
+    if (!o || prof > 10) return;
+    for (const maille of o.getElementsByTagNameNS('*', 'mesh')) {
+      const sommets = [...maille.getElementsByTagNameNS('*', 'vertex')].map(v => {
+        const x = +v.getAttribute('x'), y = +v.getAttribute('y'), z = +v.getAttribute('z');
+        return [0,1,2].map(j => x*M[0][j] + y*M[1][j] + z*M[2][j] + M[3][j]);
+      });
+      for (const t of maille.getElementsByTagNameNS('*', 'triangle'))
+        for (const a of ['v1','v2','v3']) sortie.push(...sommets[+t.getAttribute(a)]);
+    }
+    for (const c of o.getElementsByTagNameNS('*', 'component'))
+      assembler(c.getAttribute('objectid'), mul(matrice(c.getAttribute('transform')), M), prof + 1);
+  }
+
+  const items = [...xml.getElementsByTagNameNS('*', 'item')];
+  if (items.length) items.forEach(it => assembler(it.getAttribute('objectid'), matrice(it.getAttribute('transform')), 0));
+  else Object.keys(objets).forEach(id => assembler(id, matrice(null), 0));
+
+  if (!sortie.length || sortie.length % 9) throw new Error("aucun maillage dans le 3MF");
+  return Float32Array.from(sortie, v => v * echelle);
+}
+
+async function lireFichier(buf, nom) {
+  const entete = new Uint8Array(buf.slice(0, 2));
+  if (/\.3mf$/i.test(nom) || (entete[0] === 0x50 && entete[1] === 0x4b)) return lire3MF(buf);
+  return lireSTL(buf);
+}
+
+function recentrer() {
+  const a = Math.min(1, canvas.clientWidth / canvas.clientHeight);
+  cible = [0,0,0];
+  dist = rayon / Math.sin(Math.atan(Math.tan(FOV/2)*a)) * 1.1;
+  dessiner();
+}
+
+async function charger(buf, nom) {
+  const s = await lireFichier(buf, nom);
+  const min = [Infinity,Infinity,Infinity], max = [-Infinity,-Infinity,-Infinity];
+  for (let i = 0; i < s.length; i++) {
+    const v = s[i], k = i % 3;
+    if (!Number.isFinite(v)) throw new Error("coordonnées invalides");
+    if (v < min[k]) min[k] = v;
+    if (v > max[k]) max[k] = v;
+  }
+  const taille = max.map((v,k) => v - min[k]);
+  for (let i = 0; i < s.length; i++) s[i] -= (min[i%3] + max[i%3]) / 2;
+  let vol = 0;
+  for (let i = 0; i < s.length; i += 9) {
+    const [ax,ay,az,bx,by,bz,cx,cy,cz] = s.subarray(i, i+9);
+    vol += (ax*(by*cz-bz*cy) + ay*(bz*cx-bx*cz) + az*(bx*cy-by*cx)) / 6;
+  }
+  gl.bufferData(gl.ARRAY_BUFFER, s, gl.STATIC_DRAW);
+  n = s.length / 3;
+  rayon = Math.hypot(...taille) / 2 || 1;
+  lacet = -.7; tangage = .45;
+  const f = v => v.toLocaleString('fr-FR', {maximumFractionDigits:2});
+  $('#infos').textContent = `${nom}\nDimensions : ${taille.map(f).join(' × ')} mm\nTriangles : ${f(n/3)}\nVolume : ${f(Math.abs(vol)/1000)} cm³`;
+  $('#infos').hidden = false; $('#vide').hidden = true;
+  recentrer();
+}
+
+async function ouvrir(f) {
+  if (!f) return;
+  try { await charger(await f.arrayBuffer(), f.name); }
+  catch (e) { alert(`Impossible d'ouvrir « ${f.name} » : ${e.message}`); }
+}
+
+$('#fichier').onchange = e => { ouvrir(e.target.files[0]); e.target.value = ''; };
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('survol'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('survol'); });
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('survol'); ouvrir(e.dataTransfer.files[0]); });
+
+$('#recentrer').onclick = recentrer;
+document.querySelectorAll('[data-vue]').forEach(b => b.onclick = () => {
+  [lacet, tangage] = {face:[0,0], droite:[-Math.PI/2,0], dessus:[0,Math.PI/2]}[b.dataset.vue];
+  recentrer();
+});
+$('#aretes').onclick = e => { aretes = !aretes; e.target.setAttribute('aria-pressed', aretes); dessiner(); };
+$('#couleur').oninput = dessiner;
+
+// Souris et tactile
+const doigts = new Map();
+const zoom = k => { dist = Math.min(Math.max(dist*k, rayon*.05), rayon*50); dessiner(); };
+function deplacer(dx, dy) {
+  const {x,y} = base(), k = 2*dist*Math.tan(FOV/2) / canvas.clientHeight;
+  cible = cible.map((c,i) => c - x[i]*dx*k + y[i]*dy*k);
+  dessiner();
+}
+canvas.onpointerdown = e => { canvas.setPointerCapture(e.pointerId); doigts.set(e.pointerId, e); };
+canvas.onpointerup = canvas.onpointercancel = e => doigts.delete(e.pointerId);
+canvas.onpointermove = e => {
+  const avant = doigts.get(e.pointerId);
+  if (!avant) return;
+  const dx = e.clientX - avant.clientX, dy = e.clientY - avant.clientY;
+  if (doigts.size === 2) {
+    const autre = [...doigts].find(([id]) => id !== e.pointerId)[1];
+    const d = p => Math.hypot(p.clientX - autre.clientX, p.clientY - autre.clientY);
+    if (d(e) > 0) zoom(d(avant) / d(e));
+    deplacer(dx/2, dy/2);
+  } else if (e.buttons & 6 || e.shiftKey) {
+    deplacer(dx, dy);
+  } else {
+    lacet += dx*.008;
+    tangage = Math.min(Math.max(tangage + dy*.008, -Math.PI/2), Math.PI/2);
+    dessiner();
+  }
+  doigts.set(e.pointerId, e);
+};
+canvas.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(e.deltaY*.001)); }, {passive:false});
+canvas.oncontextmenu = e => e.preventDefault();
+addEventListener('resize', dessiner);
+</script>
+</body>
+</html>
